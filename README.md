@@ -28,7 +28,9 @@ with cash as the position when the market is dark.
 - **Selection:** top 3–4 positive scores, at most 2 satellites capped near
   15% each, core capped near 23.5% each, weights proportional to score/vol.
   Pool impact is checked before sizing.
-- **Cadence & risk:** rebalance every 4 bars with 3.5% equity hysteresis;
+- **Cadence & risk:** rebalance every 4 bars with 3.5% equity hysteresis,
+  incumbency stickiness (held seats need a clearly better rival to rotate),
+  and a materiality gate that skips no-op rebalances;
   risk exits any bar (stop −5% from cost, trailing −7% from peak since entry),
   a staged drawdown brake (−8%/−14%/−19% from equity peak scales exposure
   ×0.6/×0.3/almost cash), and a 6-bar cooldown after a stop-out. A trade-count

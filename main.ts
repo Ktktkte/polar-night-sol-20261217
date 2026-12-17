@@ -11,7 +11,7 @@ import { runBars } from './vendor/makefun-bars.ts';
 import type { BarsState, Batch, OrderInput } from './vendor/makefun-bars.ts';
 
 const CORE = new Set(['SOL', 'JITOSOL', 'WETH', 'RAY']);
-const HORIZONS: Array<[number, number]> = [[2, 0.35], [4, 0.30], [8, 0.20], [16, 0.15]];
+const HORIZONS: Array<[number, number]> = [[2, 0.25], [4, 0.30], [8, 0.25], [16, 0.20]];
 const CORE_CAP = 0.238;
 const SAT_CAP = 0.155;
 const HYSTERESIS = 0.035; // fraction of equity before trimming/adding
@@ -254,15 +254,23 @@ await runBars({
     prevExposure = exposure;
 
     // ---- selection ---------------------------------------------------------
+    // Incumbency stickiness: a held position keeps its seat unless a rival is
+    // clearly better, and fresh entries must clear a higher bar than holds.
+    // Hourly rotation on noise is how fees eat the edge.
+    const held = (symbol: string): boolean => (state.positions.get(symbol)?.qty ?? 0n) > 0n;
+    const contest = [...scored].sort((a, b) =>
+      (b.score + (held(b.symbol) ? 0.30 : 0)) - (a.score + (held(a.symbol) ? 0.30 : 0)) ||
+      (a.symbol < b.symbol ? -1 : 1));
     const picks: Scored[] = [];
     let satellites = 0;
-    for (const s of ranked) {
+    for (const s of contest) {
       if (picks.length >= maxPicks) break;
       if ((cooldownUntil.get(s.symbol) ?? -1) > seq) continue;
       if (s.satellite) {
         if (satellites >= maxSatellites) continue;
-        if (s.score < 0.38 || s.mom < 0.004) continue; // breakout only
-      } else if (s.score < 0.04) continue;
+        const bar = held(s.symbol) ? 0.10 : 0.55;
+        if (s.score < bar || (!held(s.symbol) && s.mom < 0.004)) continue; // breakout only
+      } else if (s.score < (held(s.symbol) ? -0.10 : 0.18)) continue;
       picks.push(s);
       if (s.satellite) satellites++;
     }
@@ -291,6 +299,16 @@ await runBars({
         if ([...open].every((i) => (targetWeight.get(picks[i]!.symbol) ?? 0) >= (picks[i]!.satellite ? SAT_CAP : CORE_CAP) - 0.0005)) break;
       }
     }
+
+    // Materiality gate: if the pick set is unchanged and target exposure is
+    // close to what is already invested, do nothing this rebalance. Most
+    // hourly target wiggles are noise, and each wiggle costs fee + slippage.
+    const heldSymbols = [...state.positions.entries()].filter(([, p]) => p.qty > 0n).map(([s]) => s).sort();
+    const pickSymbols = picks.map((s) => s.symbol).sort();
+    const invested = heldSymbols.reduce((sum, s) => sum + Number(state.value(s, state.positions.get(s)!.qty)) / scale, 0);
+    const currentExposure = equity > 0 ? invested / equity : 0;
+    const sameSet = heldSymbols.length === pickSymbols.length && heldSymbols.every((s, i) => s === pickSymbols[i]);
+    if (sameSet && heldSymbols.length > 0 && Math.abs(exposure - currentExposure) < 0.15) return [];
 
     // ---- sells: exits and trims -------------------------------------------
     let soldSomething = false;
